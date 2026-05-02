@@ -1,0 +1,8 @@
+# All text files committed here MUST be LF — git apply is whitespace-strict
+# and the upstream OpenWebUI repo uses LF.
+* text=auto eol=lf
+*.patch text eol=lf
+Dockerfile text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf

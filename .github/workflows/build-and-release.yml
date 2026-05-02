@@ -1,0 +1,111 @@
+# Build, sign, scan, and publish the patched OpenWebUI image.
+# Tag scheme: v<UPSTREAM>-homelab.<N>, e.g. v0.9.2-homelab.1
+name: build-and-release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*-homelab.*']
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream OpenWebUI git ref (e.g. v0.9.2)"
+        required: true
+        default: "v0.9.2"
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve upstream ref + tag metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v*-homelab.* ]]; then
+            FULL_TAG="${GITHUB_REF#refs/tags/}"
+            UPSTREAM_REF="${FULL_TAG%%-homelab.*}"
+          elif [[ -n "${{ inputs.upstream_ref }}" ]]; then
+            UPSTREAM_REF="${{ inputs.upstream_ref }}"
+            FULL_TAG="${UPSTREAM_REF}-homelab.dev-${GITHUB_SHA::7}"
+          else
+            UPSTREAM_REF="v0.9.2"
+            FULL_TAG="${UPSTREAM_REF}-homelab.dev-${GITHUB_SHA::7}"
+          fi
+          echo "upstream_ref=${UPSTREAM_REF}" >> "$GITHUB_OUTPUT"
+          echo "full_tag=${FULL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Building ${IMAGE_NAME}:${FULL_TAG} from upstream ${UPSTREAM_REF}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (multi-arch)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            OPENWEBUI_GIT_REF=${{ steps.meta.outputs.upstream_ref }}
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.full_tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            homelab.upstream-ref=${{ steps.meta.outputs.upstream_ref }}
+          provenance: true
+          sbom: true
+
+      - name: Install cosign
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign image (keyless)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.full_tag }}
+        run: |
+          cosign sign --yes "${TAGS}@${DIGEST}"
+
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.full_tag }}
+          format: table
+          exit-code: '0'
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+
+      - name: Summary
+        run: |
+          echo "## Built image" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Tag: \`${{ steps.meta.outputs.full_tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Upstream: \`${{ steps.meta.outputs.upstream_ref }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Digest: \`${{ steps.build.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.full_tag }}\`" >> "$GITHUB_STEP_SUMMARY"

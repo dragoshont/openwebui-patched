@@ -1,0 +1,43 @@
+From: dragoshont <dragoshont@users.noreply.github.com>
+Subject: [PATCH] fix(audio): use removeAttribute+load() instead of src=''
+ to avoid MEDIA_ELEMENT_ERROR on WebKit/Electron
+
+Setting `audio.src = ''` triggers the HTML media element load algorithm
+with the document base URL as the resolved source. WebKit (Safari, iOS)
+and Chromium-Electron both raise MEDIA_ELEMENT_ERROR code 4 ("Empty src
+attribute") and leave the persistent <audio> element in
+`networkState=NETWORK_NO_SOURCE` + `readyState=HAVE_NOTHING`. The next
+assignment of a valid blob URL never plays because the element is
+poisoned until `load()` is called explicitly.
+
+Use `removeAttribute('src')` + `load()` which is the documented HTML5
+reset idiom (HTML spec section 4.8.10 "media element load algorithm").
+
+Verified on:
+- Safari 18 (iOS)
+- Chromium 122 (Electron 39, VS Code Simple Browser)
+- Firefox 134 (already worked, no regression)
+
+See homelab SDD-26 for the full diagnostic trace.
+
+---
+ src/lib/utils/audio.ts | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/lib/utils/audio.ts b/src/lib/utils/audio.ts
+--- a/src/lib/utils/audio.ts
++++ b/src/lib/utils/audio.ts
+@@ -78,9 +78,10 @@
+ 	 * Callers that need the callback should invoke it themselves.
+ 	 */
+ 	#halt() {
+-		this.audio.pause();
+-		this.audio.currentTime = 0;
+-		this.audio.src = '';
++		try { this.audio.pause(); } catch {}
++		try { this.audio.currentTime = 0; } catch {}
++		// BUG-OWUI-1: never assign empty string to ``src`` — see SDD-26.
++		try { this.audio.removeAttribute('src'); this.audio.load(); } catch {}
+ 		this.queue = [];
+ 		this.current = null;
+ 	}
